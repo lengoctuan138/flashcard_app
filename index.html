@@ -95,7 +95,7 @@
           Tiếng Trung Giao Tiếp
         </h1>
         <p class="text-xs sm:text-sm text-slate-500 font-medium">
-          Buổi 1, 2 & 3: Thanh mẫu, Vận mẫu & Biến điệu
+          
         </p>
       </div>
       <div class="flex items-center gap-2 sm:gap-3 self-start sm:self-auto flex-wrap">
@@ -170,7 +170,12 @@
       <div id="picked" class="text-sm text-slate-500"></div>
       <div id="gem" class="space-y-2" hidden>
         <input id="key" type="password" class="box" placeholder="Gemini API key (lấy ở aistudio.google.com)">
-        <input id="model" class="box" aria-label="Model Gemini" value="gemini-3.8-flash">
+        <select id="model" class="box" aria-label="Model Gemini">
+          <option value="gemini-helium">Gemini Helium</option>
+          <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+          <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+          <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (nhẹ)</option>
+        </select>
       </div>
       <button id="go" type="button" class="box !bg-teal-600 !text-white font-bold">Trích xuất từ vựng</button>
     </div>
@@ -607,6 +612,19 @@
       </div>
     </div>
   </section>
+
+  <div id="crop" class="fixed inset-0 z-50 bg-slate-900 flex-col items-center justify-center gap-3 p-4" style="display:none">
+    <p class="text-white text-sm">Kéo trên ảnh để khoanh vùng cần lấy</p>
+    <div id="crop-area" class="relative select-none" style="touch-action:none">
+      <img id="crop-img" alt="Ảnh cần cắt" draggable="false" style="max-width:100%;max-height:65vh;display:block">
+      <div id="crop-sel" class="absolute border-2 border-amber-300 bg-amber-200/20 pointer-events-none" hidden></div>
+    </div>
+    <div class="flex gap-3 flex-wrap justify-center">
+      <button id="crop-rotate" type="button" class="px-5 py-3 rounded-2xl bg-white font-semibold">Xoay 90°</button>
+      <button id="crop-full" type="button" class="px-5 py-3 rounded-2xl bg-white font-semibold">Lấy cả ảnh</button>
+      <button id="crop-ok" type="button" class="px-5 py-3 rounded-2xl bg-teal-600 text-white font-semibold">Cắt vùng chọn</button>
+    </div>
+  </div>
 
   <!-- Toast Notification -->
   <div
@@ -1750,10 +1768,74 @@
     $('gem').hidden = inClaude;
     try { $('key').value = localStorage.getItem('gkey') || ''; } catch (e) {}
 
+    function renderPicked() {
+      $('picked').innerHTML = '';
+      picked.forEach((f, i) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-3 py-1';
+        const name = document.createElement('span');
+        name.className = 'flex-1 min-w-0 truncate';
+        name.textContent = f.name;
+        row.append(name);
+        const btn = (t, fn) => { const x = document.createElement('button'); x.type = 'button'; x.className = 'text-teal-700 font-semibold px-2 py-1'; x.textContent = t; x.onclick = fn; row.append(x); };
+        if (f.type.startsWith('image/')) btn('Cắt', () => openCrop(i));
+        btn('Bỏ', () => { picked.splice(i, 1); renderPicked(); });
+        $('picked').append(row);
+      });
+    }
     $('files').onchange = $('cam').onchange = (e) => {
+      const first = picked.length;
       picked.push(...e.target.files); e.target.value = '';
-      $('picked').textContent = picked.map((f) => f.name).join(', ');
+      renderPicked();
+      for (let i = first; i < picked.length; i++) if (!/pdf$/i.test(picked[i].type || picked[i].name)) queue.push(i);
+      if ($('crop').style.display === 'none') nextCrop();
     };
+
+    let cropIndex = -1, sel = null, from = null;
+    function openCrop(i) {
+      cropIndex = i; sel = null; $('crop-sel').hidden = true;
+      URL.revokeObjectURL($('crop-img').src);
+      $('crop-img').src = URL.createObjectURL(picked[i]);
+      $('crop').style.display = 'flex';
+    }
+    const closeCrop = () => { $('crop').style.display = 'none'; nextCrop(); };
+    let queue = [];
+    function nextCrop() { const i = queue.shift(); if (i !== undefined && picked[i]) openCrop(i); }
+    $('crop-rotate').onclick = () => {
+      const img = $('crop-img'), c = document.createElement('canvas'), i = cropIndex;
+      if (!img.naturalWidth) return;
+      c.width = img.naturalHeight; c.height = img.naturalWidth;
+      const g = c.getContext('2d');
+      g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(img, 0, 0);
+      c.toBlob((blob) => { picked[i] = new File([blob], picked[i].name, { type: 'image/jpeg' }); renderPicked(); openCrop(i); }, 'image/jpeg', 0.95);
+    };
+    function point(e) {
+      const r = $('crop-img').getBoundingClientRect();
+      return { x: Math.min(Math.max(e.clientX - r.left, 0), r.width), y: Math.min(Math.max(e.clientY - r.top, 0), r.height) };
+    }
+    $('crop-area').onpointerdown = (e) => { from = point(e); $('crop-area').setPointerCapture(e.pointerId); };
+    $('crop-area').onpointermove = (e) => {
+      if (!from) return;
+      const p = point(e);
+      sel = { x: Math.min(p.x, from.x), y: Math.min(p.y, from.y), w: Math.abs(p.x - from.x), h: Math.abs(p.y - from.y) };
+      Object.assign($('crop-sel').style, { left: sel.x + 'px', top: sel.y + 'px', width: sel.w + 'px', height: sel.h + 'px' });
+      $('crop-sel').hidden = false;
+    };
+    $('crop-area').onpointerup = $('crop-area').onpointercancel = () => (from = null);
+    $('crop-full').onclick = closeCrop;
+    $('crop-ok').onclick = () => {
+      const img = $('crop-img');
+      if (!sel || sel.w < 20 || sel.h < 20) return showToast('Hãy kéo để chọn một vùng trên ảnh.');
+      const k = img.naturalWidth / img.clientWidth, c = document.createElement('canvas');
+      c.width = sel.w * k; c.height = sel.h * k;
+      c.getContext('2d').drawImage(img, sel.x * k, sel.y * k, c.width, c.height, 0, 0, c.width, c.height);
+      const i = cropIndex;
+      c.toBlob((blob) => {
+        picked[i] = new File([blob], 'đã cắt - ' + picked[i].name.replace(/^đã cắt - /, ''), { type: 'image/jpeg' });
+        renderPicked(); closeCrop();
+      }, 'image/jpeg', 0.92);
+    };
+
     function toBlob(src, w, h) {
       const k = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement('canvas');
       c.width = w * k; c.height = h * k;
@@ -1866,8 +1948,30 @@
       if (e.key === 'Escape' && appMode === 'quiz' && quizScreen === 'active') elBtnQuitQuiz.click();
     });
     $('export').hidden = !!window.claude;
-    try { $('model').value = localStorage.getItem('gmodel') || $('model').value; } catch (e) {}
-    $('model').onchange = () => { try { localStorage.setItem('gmodel', $('model').value.trim()); } catch (e) {} };
+    let wanted = 'gemini-helium';
+    try { wanted = localStorage.getItem('gmodel') || wanted; } catch (e) {}
+    const pickModel = () => { if ([...$('model').options].some((o) => o.value === wanted)) $('model').value = wanted; };
+    async function loadModels() {
+      const key = $('key').value.trim();
+      if (window.claude || !key) return;
+      try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': key } });
+        const data = await res.json();
+        const names = (data.models || [])
+          .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+          .map((m) => m.name.replace('models/', ''))
+          .filter((n) => n.startsWith('gemini') && !/tts|image|audio|live|embedding|robotics|computer|transcri|omni/.test(n));
+        if (!names.length) return;
+        const rank = (n) => (/helium|flash/.test(n) ? 0 : 1);
+        names.sort((x, y) => rank(x) - rank(y) || y.localeCompare(x, 'en', { numeric: true }));
+        $('model').innerHTML = '';
+        names.forEach((n) => $('model').add(new Option(n, n)));
+        pickModel();
+      } catch (e) {} // không tải được thì giữ danh sách có sẵn
+    }
+    pickModel(); loadModels();
+    $('key').addEventListener('change', () => { try { localStorage.setItem('gkey', $('key').value.trim()); } catch (e) {} loadModels(); });
+    $('model').onchange = () => { try { wanted = $('model').value; localStorage.setItem('gmodel', wanted); } catch (e) {} };
 
     let start = null;
     elCardInner.addEventListener('touchstart', (e) => { start = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
