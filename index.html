@@ -75,6 +75,11 @@
     body:not(.home) #home-view{display:none}
     .box{display:block;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:14px;background:#fff;cursor:pointer}
     body.home header>.inline-flex{display:none!important}
+    #front-hanzi,#front-pinyin,#back-meaning,#back-pinyin,#back-hanzi,#quiz-prompt-area,#quiz-options,#word-list-body{overflow-wrap:anywhere;word-break:normal;min-width:0;max-width:100%}
+    .card-face>div:nth-child(2){min-height:0;overflow-y:auto;justify-content:safe center}
+    #back-hanzi{max-height:3.5rem;overflow-y:auto}
+    #quiz-prompt-area>div{max-width:100%}
+    #flashcard-inner{touch-action:pan-y}
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
@@ -177,6 +182,10 @@
     </div>
     <h2 class="font-bold pt-2">Bộ thẻ</h2>
     <div id="decks" class="space-y-2"></div>
+    <div class="grid grid-cols-2 gap-3">
+      <button id="export" type="button" class="box">Xuất tất cả</button>
+      <label class="box text-center">Nhập file<input id="import" type="file" accept=".json,application/json" hidden></label>
+    </div>
   </section>
 
   <!-- Main Flashcard Stage -->
@@ -969,6 +978,8 @@
     // Adjust font size based on character count so long sentences fit cleanly
     function adjustHanziSize(text) {
       const len = text.length;
+      elFrontHanzi.style.fontSize = len > 24 ? '1.35rem' : len > 10 ? '1.8rem' : '';
+      elFrontPinyin.style.fontSize = len > 10 ? '1rem' : '';
       elFrontHanzi.classList.remove('text-6xl', 'text-5xl', 'text-4xl', 'text-3xl', 'sm:text-6xl', 'sm:text-5xl', 'sm:text-4xl');
       if (len <= 2) {
         elFrontHanzi.classList.add('text-6xl', 'sm:text-6xl');
@@ -1653,25 +1664,82 @@
       switchMode('flashcard'); showQuizScreen('setup'); setFlipped(false); renderFilters(); renderCard();
     }
 
+    const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}h${z(d.getMinutes())}`; };
+    function unique(name, self) {
+      let n = name, k = 2;
+      while (saved.some((d) => d !== self && d.n === n)) n = `${name} (${k++})`;
+      return n;
+    }
+    if (saved.some((d) => !d.id)) { saved.forEach((d) => { d.id ||= newId(); d.u ||= 0; }); store(); }
+
+    async function exportDecks(list, name) {
+      if (!list.length) return say('Chưa có bộ thẻ nào để xuất.');
+      const file = new File([JSON.stringify({ app: 'flashcard-tc', decks: list })], name.replace(/[\\/:*?"<>|]/g, '-') + '.json', { type: 'application/json' });
+      if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return; }
+        catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file); a.download = file.name;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    }
+
+    $('import').onchange = async (e) => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (data.app !== 'flashcard-tc' || !Array.isArray(data.decks)) throw 0;
+        let add = 0, up = 0, skip = 0;
+        for (const d of data.decks) {
+          if (!d || !d.id || !Array.isArray(d.c) || !d.c.every((x) => x && x.h)) { skip++; continue; }
+          const deckIn = { id: String(d.id), u: Number(d.u) || 0, n: String(d.n || 'Bộ thẻ'), c: d.c };
+          const i = saved.findIndex((x) => x.id === deckIn.id);
+          if (i < 0) { deckIn.n = unique(deckIn.n); saved.unshift(deckIn); add++; }
+          else if (deckIn.u > saved[i].u) { deckIn.n = unique(deckIn.n, saved[i]); saved[i] = deckIn; up++; }
+          else skip++;
+        }
+        store(); listDecks();
+        say(`Đã nhập: ${add} bộ mới, ${up} bộ cập nhật, ${skip} bộ bỏ qua.`);
+      } catch (err) { say('File này không phải file bộ thẻ của app.'); }
+    };
+    $('export').onclick = () => exportDecks(saved, `flashcard ${stamp()}`);
+
     function listDecks() {
       $('decks').innerHTML = '';
       [orig, ...saved].forEach((d) => {
         const row = document.createElement('div');
-        row.className = 'flex gap-2';
+        row.className = 'border border-slate-200 rounded-2xl bg-white p-2';
         const open = document.createElement('button');
-        open.className = 'box text-left';
+        open.className = 'w-full text-left p-2 font-semibold cursor-pointer';
+        open.style.overflowWrap = 'anywhere';
         open.textContent = `${d.n} (${(d.a || d.c).length} thẻ)`;
         open.onclick = () => openDeck(d);
         row.append(open);
         if (d !== orig) {
-          const del = document.createElement('button');
-          del.className = 'box !w-auto';
-          del.textContent = 'Xóa';
-          del.onclick = () => {
-            if (del.textContent === 'Xóa') { del.textContent = 'Xóa thật?'; return; }
+          const bar = document.createElement('div');
+          bar.className = 'flex gap-4 px-2 text-sm text-teal-700';
+          const btn = (t, f) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'py-1 cursor-pointer'; b.textContent = t; b.onclick = () => f(b); bar.append(b); };
+          btn('Đổi tên', () => {
+            const input = document.createElement('input');
+            input.className = 'box'; input.value = d.n;
+            const done = () => {
+              const n = input.value.trim();
+              if (n && n !== d.n) { d.n = unique(n, d); d.u = Date.now(); store(); }
+              listDecks();
+            };
+            input.onblur = done;
+            input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) input.blur(); };
+            open.replaceWith(input); input.focus();
+          });
+          if (!window.claude) btn('Xuất', () => exportDecks([d], d.n));
+          btn('Xóa', (b) => {
+            if (b.textContent === 'Xóa') { b.textContent = 'Xóa thật?'; return; }
             saved.splice(saved.indexOf(d), 1); store(); listDecks();
-          };
-          row.append(del);
+          });
+          row.append(bar);
         }
         $('decks').append(row);
       });
@@ -1776,8 +1844,8 @@
       if (!items.length) return say(err || 'Không tìm thấy tiếng Trung.');
       say(err || 'Sửa chỗ sai, bỏ chọn mục không cần.');
       items.sort((a, b) => 'spw'.indexOf(a.t) - 'spw'.indexOf(b.t));
-      $('rows').innerHTML = items.map((x) => `<div class="box flex gap-2 !cursor-default"><input type="checkbox" checked aria-label="Chọn"><div class="flex-1 min-w-0">${['h', 'y', 'v'].map((k) => `<input class="w-full border-b border-slate-100" aria-label="${k === 'h' ? 'Chữ Hán' : k === 'y' ? 'Pinyin' : 'Nghĩa'}" value="${clean(x[k])}">`).join('')}</div></div>`).join('');
-      $('name').value = 'Bộ thẻ ' + new Date().toLocaleDateString('vi-VN');
+      $('rows').innerHTML = items.map((x) => `<div class="box flex gap-2 !cursor-default"><input type="checkbox" checked aria-label="Chọn"><div class="flex-1 min-w-0">${['h', 'y', 'v'].map((k) => `<textarea rows="${Math.ceil(String(x[k] ?? '').length / (k === 'h' ? 16 : 28)) || 1}" class="w-full border-b border-slate-100 resize-y" aria-label="${k === 'h' ? 'Chữ Hán' : k === 'y' ? 'Pinyin' : 'Nghĩa'}" >${clean(x[k])}</textarea>`).join('')}</div></div>`).join('');
+      $('name').value = `${stamp()} ${String(items[0].h).slice(0, 8)}`;
       $('make').hidden = true; $('review').hidden = false;
     };
     const endReview = () => { $('make').hidden = false; $('review').hidden = true; say(''); };
@@ -1785,17 +1853,31 @@
     $('save').onclick = () => {
       const out = [];
       [...$('rows').children].forEach((row, k) => {
-        const [c, h, y, v] = row.querySelectorAll('input');
+        const [c, h, y, v] = row.querySelectorAll('input,textarea');
         if (c.checked && h.value) out.push({ ...items[k], h: h.value, y: y.value, v: v.value });
       });
       if (!out.length) return say('Hãy chọn ít nhất một mục.');
-      const d = { n: $('name').value, c: out };
+      const d = { id: newId(), u: Date.now(), n: unique($('name').value.trim() || stamp()), c: out };
       saved.unshift(d); store(); picked = []; $('picked').textContent = ''; $('text').value = '';
       endReview(); listDecks(); openDeck(d);
     };
     $('btn-home').onclick = () => { document.body.classList.add('home'); switchMode('flashcard'); };
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && appMode === 'quiz' && quizScreen === 'active') elBtnQuitQuiz.click();
+    });
+    $('export').hidden = !!window.claude;
+    try { $('model').value = localStorage.getItem('gmodel') || $('model').value; } catch (e) {}
+    $('model').onchange = () => { try { localStorage.setItem('gmodel', $('model').value.trim()); } catch (e) {} };
+
+    let start = null;
+    elCardInner.addEventListener('touchstart', (e) => { start = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+    elCardInner.addEventListener('touchend', (e) => {
+      if (!start) return;
+      const dx = e.changedTouches[0].clientX - start.clientX, dy = e.changedTouches[0].clientY - start.clientY;
+      start = null;
+      if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      e.preventDefault();
+      if (dx < 0) nextCard(); else prevCard();
     });
     initQuizSetup();
     listDecks();
